@@ -85,6 +85,37 @@ async function syncArmor(actor) {
   }
 }
 
+// ---- Using Brittle Bone Armor grants temp HP and the armor effect directly (works without the staff too).
+
+async function activateArmor(activity) {
+  const { actor, item } = activity;
+  const roll = await new Roll(activity.healing.custom.formula, activity.getRollData()).evaluate();
+  const effect = item.effects.find(e => e.type !== "enchantment" && slug(e.name) === BBA);
+  await removeArmorEffect(actor);
+  if (effect) {
+    const data = effect.toObject();
+    delete data._id;
+    await actor.createEmbeddedDocuments("ActiveEffect", [foundry.utils.mergeObject(data, {
+      disabled: false, transfer: false, origin: effect.uuid, "flags.oot.boneArmor": true
+    })]);
+  }
+  // temp HP doesn't stack: keep the higher value
+  await actor.update({
+    "system.attributes.hp.temp": Math.max(roll.total, actor.system.attributes.hp.temp ?? 0),
+    "flags.oot.bbaActive": true
+  });
+}
+
+async function removeArmorEffect(actor) {
+  const ids = actor.effects.filter(e => e.getFlag("oot", "boneArmor")).map(e => e.id);
+  if (ids.length) await actor.deleteEmbeddedDocuments("ActiveEffect", ids);
+}
+
+async function endArmor(actor) {
+  await removeArmorEffect(actor);
+  await actor.unsetFlag("oot", "bbaActive");
+}
+
 // ---- Aura: "armor active" is a flag set when Brittle Bone Armor is used and cleared when its temp HP is gone.
 
 const armorActive = actor => !!actor?.getFlag("oot", "bbaActive");
@@ -131,18 +162,20 @@ async function syncAura() {
 export function initStaffOfTheOsteomancer() {
   wrapActivities();
 
-  // armor goes active when Brittle Bone Armor is used
+  // armor goes active when Brittle Bone Armor is used; returning false skips dnd5e's healing roll card
   Hooks.on("dnd5e.postUseActivity", (activity) => {
-    if (slug(activity?.item?.name) === BBA && activity.type === "heal") activity.actor?.setFlag("oot", "bbaActive", true);
+    if (slug(activity?.item?.name) !== BBA || activity.type !== "heal" || !activity.actor) return;
+    activateArmor(activity).catch(err => console.error("OOT | Brittle Bone Armor failed", err));
+    return false;
   });
   // ...and ends when its temp HP is gone, or on a rest
   Hooks.on("updateActor", (actor, changes, _options, userId) => {
     if (userId === game.user.id && armorActive(actor) && "temp" in (changes.system?.attributes?.hp ?? {}) && !changes.system.attributes.hp.temp) {
-      actor.unsetFlag("oot", "bbaActive");
+      endArmor(actor);
     }
     if ("oot" in (changes.flags ?? {}) || "-=oot" in (changes.flags ?? {}) || changes.system?.attributes?.hp) queueAuraSync();
   });
-  Hooks.on("dnd5e.restCompleted", (actor) => { if (armorActive(actor) && game.user.isGM) actor.unsetFlag("oot", "bbaActive"); });
+  Hooks.on("dnd5e.restCompleted", (actor) => { if (armorActive(actor) && game.user.isGM) endArmor(actor); });
 
   // staff attuned / equipped / added / removed -> refresh Brittle Bone Armor changes and the aura
   const onStaffChange = (item, _a, _b, userId) => {
