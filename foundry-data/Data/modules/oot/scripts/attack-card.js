@@ -139,7 +139,12 @@ async function _rollPrimalStrike(activity, attackRoll) {
 // dnd5e 6.0: the attack card already lists the damage rolls; add the apply-damage tray, which reads them from message.rolls.
 function _addDamageTray(message, html) {
   if (!message.isContentVisible || !message.rolls.some(r => r instanceof CONFIG.Dice.DamageRoll)) return;
-  if (!(game.user.isGM || dnd5e.settings.allowPlayerDamageTray) || html.querySelector("damage-application")) return;
+  if (!(game.user.isGM || dnd5e.settings.allowPlayerDamageTray)) return;
+  // the tray also asks the message for its default apply options, which only dnd5e's damage messages implement;
+  // an attack message has none, so hand the tray's own options straight back
+  message.system.getDamageApplicationOptions ??= (options = {}) => options;
+  message.system.hasDamageApplicationOption ??= () => false;
+  if (html.querySelector("damage-application")) return;
   const tray = document.createElement("damage-application");
   tray.classList.add("dnd5e2");
   tray.setAttribute("open", "");
